@@ -13,7 +13,7 @@
 #![deny(warnings, missing_docs)]
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, fmt, fs,
     io::{BufRead, Cursor},
     path::{Path, PathBuf},
@@ -160,7 +160,10 @@ fn internal_verify_conditions(
     })?;
 
     debug!("Checking that workspace dependencies graph is buildable");
-    let graph = get_package_graph(manifest_path)?;
+
+    let manifest_path = resolve_manifest_path(manifest_path)?;
+
+    let graph = get_package_graph(&manifest_path)?;
 
     debug!("Checking that the workspace does not contain any cycles");
     if let Some(cycle) = graph.cycles().all_cycles().next() {
@@ -237,7 +240,8 @@ pub fn prepare(manifest_path: Option<&Path>, next_release_version: String) -> Re
 
 fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) -> Result<()> {
     debug!("Building package graph");
-    let graph = get_package_graph(manifest_path)?;
+    let manifest_path = resolve_manifest_path(manifest_path)?;
+    let graph = get_package_graph(&manifest_path)?;
 
     let link_map = graph
         .workspace()
@@ -317,17 +321,8 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
         debug!("writing {}", path.as_str());
         write_cargo_toml(path.as_std_path(), cargo)?;
 
-        // Update the lockfile metadata.
-        //
-        // This code currently only updates the version number of the crate's
-        // self-describing metadata.
-        //
-        // Unsupported: updating metadata of in-workspace dependencies. I
-        // didn't take a stab at this yet because I don't have this issue
-        // personal yet, and without a repository in which I can reproduce
-        // this problem I think it's most responsible to keep the code simple
-        // and readable.
         let lockfile_path = get_cargo_lock(path.as_std_path());
+
         if lockfile_path.exists() {
             debug!("reading {}", lockfile_path.to_string_lossy());
             let mut lockfile = read_cargo_toml(&lockfile_path)?;
@@ -341,6 +336,22 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
             debug!("writing {}", lockfile_path.to_string_lossy());
             write_cargo_toml(&lockfile_path, lockfile)?;
         }
+    }
+
+    let workspace_lockfile_path = get_cargo_lock(&manifest_path);
+
+    if workspace_lockfile_path.exists() {
+        debug!("reading {}", workspace_lockfile_path.to_string_lossy());
+        let mut workspace_lockfile = read_cargo_toml(&workspace_lockfile_path)?;
+
+        set_workspace_lockfile_package_metadata(
+            &mut workspace_lockfile,
+            &next_release_version,
+            &graph,
+        )?;
+
+        debug!("writing {}", workspace_lockfile_path.to_string_lossy());
+        write_cargo_toml(&workspace_lockfile_path, workspace_lockfile)?;
     }
 
     Ok(())
@@ -390,7 +401,8 @@ pub fn publish(manifest_path: Option<&Path>, opts: &PublishArgs) -> Result<()> {
 
 fn internal_publish(manifest_path: Option<&Path>, opts: &PublishArgs) -> Result<()> {
     debug!("Getting the package graph");
-    let graph = get_package_graph(manifest_path)?;
+    let manifest_path = resolve_manifest_path(manifest_path)?;
+    let graph = get_package_graph(&manifest_path)?;
     let optional_registry = opts.registry.as_deref();
 
     let mut count = 0;
@@ -471,7 +483,10 @@ fn internal_list_packages(
     manifest_path: Option<impl AsRef<Path>>,
 ) -> Result<()> {
     info!("Building package graph");
-    let graph = get_package_graph(manifest_path)?;
+
+    let manifest_path = resolve_manifest_path(manifest_path)?;
+
+    let graph = get_package_graph(&manifest_path)?;
 
     process_publishable_packages(&graph, alternate_registry, |pkg| {
         error!("{}({})", pkg.name(), pkg.version());
@@ -479,28 +494,34 @@ fn internal_list_packages(
     })
 }
 
-fn get_package_graph(manifest_path: Option<impl AsRef<Path>>) -> Result<PackageGraph> {
-    let manifest_path = manifest_path.as_ref().map(|path| path.as_ref());
-
+fn get_package_graph(manifest_path: impl AsRef<Path>) -> Result<PackageGraph> {
     let mut command = MetadataCommand::new();
-    if let Some(path) = manifest_path {
-        command.manifest_path(path);
-    }
+
+    command.manifest_path(manifest_path.as_ref());
+
+    command
+        .build_graph()
+        .map_err(|err| Error::workspace_error(err, manifest_path.as_ref().into()).into())
+}
+
+fn resolve_manifest_path(manifest_path: Option<impl AsRef<Path>>) -> Result<PathBuf> {
+    let manifest_path = manifest_path.as_ref().map(|path| path.as_ref());
 
     debug!("manifest_path: {:?}", manifest_path);
 
-    command.build_graph().map_err(|err| {
-        let path = match manifest_path {
-            Some(path) => path.to_path_buf(),
-            None => env::current_dir()
-                .map(|path| path.join("Cargo.toml"))
-                .unwrap_or_else(|e| {
-                    error!("Unable to get current directory: {}", e);
-                    PathBuf::from("unknown manifest")
-                }),
-        };
-        Error::workspace_error(err, path).into()
-    })
+    let resolved_manifest_path = match manifest_path {
+        Some(manifest_path) => manifest_path.into(),
+        None => env::current_dir()
+            .map_err(|e| {
+                error!("Unable to get current directory: {}", e);
+                Error::file_read_error(e, PathBuf::from("unknown manifest"))
+            })?
+            .join("Cargo.toml"),
+    };
+
+    debug!("resolved_manifest_path: {:?}", resolved_manifest_path);
+
+    Ok(resolved_manifest_path)
 }
 
 /// Is the source of the target of a dependencies publishable?
@@ -885,6 +906,46 @@ fn set_lockfile_self_describing_metadata(
             })
         }
     };
+
+    Ok(())
+}
+
+fn set_workspace_lockfile_package_metadata(
+    doc: &mut DocumentMut,
+    next_release_version: &str,
+    graph: &PackageGraph,
+) -> result::Result<(), Error> {
+    let toml_edit::Entry::Occupied(mut packages_item) = doc.as_table_mut().entry("package") else {
+        return Ok(());
+    };
+
+    let packages_array = packages_item
+        .get_mut()
+        .as_array_of_tables_mut()
+        .expect("Expected workspace lockfile entry `package` to be an array of tables");
+
+    let workspace_package_names = graph
+        .packages()
+        .map(|package| package.name())
+        .collect::<HashSet<&str>>();
+
+    for package_entry in packages_array.iter_mut() {
+        if package_entry.contains_key("source") {
+            continue;
+        }
+
+        let is_package_name_in_workspace = package_entry
+            .get("name")
+            .and_then(|item| item.as_str())
+            .map(|name| workspace_package_names.contains(name))
+            .unwrap_or(false);
+
+        if !is_package_name_in_workspace {
+            continue;
+        }
+
+        package_entry["version"] = next_release_version.into();
+    }
 
     Ok(())
 }
