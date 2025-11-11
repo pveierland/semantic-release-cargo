@@ -202,6 +202,14 @@ fn internal_verify_conditions(
     Ok(())
 }
 
+#[cfg_attr(feature = "napi-rs", napi(object))]
+#[derive(Debug, Default)]
+/// Arguments to be passed to the `prepare` function.
+pub struct PrepareArgs {
+    /// Only update version specifiers that currently exist (default: `false`)
+    pub only_update_existing: Option<bool>,
+}
+
 /// Prepare the Rust workspace for a release.
 ///
 /// Preparing the release updates the version of each crate in the workspace and of
@@ -216,9 +224,13 @@ fn internal_verify_conditions(
 /// workspace.
 #[cfg(feature = "napi-rs")]
 #[napi]
-pub fn prepare(next_release_version: String) -> Result<()> {
+pub fn prepare(next_release_version: String, opts: Option<PrepareArgs>) -> Result<()> {
     let manifest_path: Option<&Path> = None;
-    internal_prepare(manifest_path, next_release_version)
+    internal_prepare(
+        manifest_path,
+        next_release_version,
+        &opts.unwrap_or_default(),
+    )
 }
 
 /// Prepare the Rust workspace for a release.
@@ -234,11 +246,19 @@ pub fn prepare(next_release_version: String) -> Result<()> {
 /// This implements the `prepare` step for `semantic-release` for a Cargo-based Rust
 /// workspace.
 #[cfg(not(feature = "napi-rs"))]
-pub fn prepare(manifest_path: Option<&Path>, next_release_version: String) -> Result<()> {
-    internal_prepare(manifest_path, next_release_version)
+pub fn prepare(
+    manifest_path: Option<&Path>,
+    next_release_version: String,
+    opts: &PrepareArgs,
+) -> Result<()> {
+    internal_prepare(manifest_path, next_release_version, opts)
 }
 
-fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) -> Result<()> {
+fn internal_prepare(
+    manifest_path: Option<&Path>,
+    next_release_version: String,
+    opts: &PrepareArgs,
+) -> Result<()> {
     debug!("Building package graph");
     let manifest_path = resolve_manifest_path(manifest_path)?;
     let graph = get_package_graph(&manifest_path)?;
@@ -265,7 +285,7 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
             package.name(),
             &next_release_version
         );
-        set_package_version(&mut cargo, &next_release_version)
+        set_package_version(opts, &mut cargo, &next_release_version)
             .map_err(|err| err.into_error(path))?;
 
         if let Some(links) = link_map.get(package.id()) {
@@ -278,6 +298,7 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
                         &next_release_version
                     );
                     set_dependencies_version(
+                        opts,
                         &mut cargo,
                         &next_release_version,
                         DependencyType::Normal,
@@ -293,6 +314,7 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
                         &next_release_version
                     );
                     set_dependencies_version(
+                        opts,
                         &mut cargo,
                         &next_release_version,
                         DependencyType::Build,
@@ -308,6 +330,7 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
                         &next_release_version
                     );
                     set_dependencies_version(
+                        opts,
                         &mut cargo,
                         &next_release_version,
                         DependencyType::Dev,
@@ -328,6 +351,7 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
             let mut lockfile = read_cargo_toml(&lockfile_path)?;
 
             set_lockfile_self_describing_metadata(
+                opts,
                 &mut lockfile,
                 &next_release_version,
                 package.name(),
@@ -345,6 +369,7 @@ fn internal_prepare(manifest_path: Option<&Path>, next_release_version: String) 
         let mut workspace_lockfile = read_cargo_toml(&workspace_lockfile_path)?;
 
         set_workspace_lockfile_package_metadata(
+            opts,
             &mut workspace_lockfile,
             &next_release_version,
             &graph,
@@ -718,7 +743,12 @@ fn get_top_table_mut<'a>(doc: &'a mut DocumentMut, key: &str) -> Option<&'a mut 
         .and_then(|(_key, value)| value.as_table_mut())
 }
 
-fn table_add_or_update_value(table: &mut Table, key: &str, value: Value) -> Option<()> {
+fn table_add_or_update_value(
+    opts: &PrepareArgs,
+    table: &mut Table,
+    key: &str,
+    value: Value,
+) -> Option<()> {
     let entry = table.entry(key);
 
     match entry {
@@ -727,17 +757,27 @@ fn table_add_or_update_value(table: &mut Table, key: &str, value: Value) -> Opti
             Some(())
         }
         toml_edit::Entry::Vacant(val) => {
-            val.insert(Item::Value(value));
+            if !opts.only_update_existing.unwrap_or(false) {
+                val.insert(Item::Value(value));
+            }
+
             Some(())
         }
     }
 }
 
-fn inline_table_add_or_update_value(table: &mut InlineTable, key: &str, value: Value) {
+fn inline_table_add_or_update_value(
+    opts: &PrepareArgs,
+    table: &mut InlineTable,
+    key: &str,
+    value: Value,
+) {
     match table.get_mut(key) {
         Some(ver) => *ver = value,
         None => {
-            table.get_or_insert(key, value);
+            if !opts.only_update_existing.unwrap_or(false) {
+                table.get_or_insert(key, value);
+            }
         }
     }
 }
@@ -763,10 +803,15 @@ fn dependency_has_version(
         .ok_or_else(|| Error::bad_dependency(link, typ).into())
 }
 
-fn set_package_version(doc: &mut DocumentMut, version: &str) -> result::Result<(), CargoTomlError> {
+fn set_package_version(
+    opts: &PrepareArgs,
+    doc: &mut DocumentMut,
+    version: &str,
+) -> result::Result<(), CargoTomlError> {
     let table =
         get_top_table_mut(doc, "package").ok_or_else(|| CargoTomlError::no_table("package"))?;
-    table_add_or_update_value(table, "version", version.into())
+
+    table_add_or_update_value(opts, table, "version", version.into())
         .ok_or_else(|| CargoTomlError::no_value("version"))
 }
 
@@ -806,7 +851,12 @@ fn find_matching_dependency_key<'table>(
     None
 }
 
-fn set_dependency_version(table: &mut Table, version: &str, name: &str) -> Option<()> {
+fn set_dependency_version(
+    opts: &PrepareArgs,
+    table: &mut Table,
+    version: &str,
+    name: &str,
+) -> Option<()> {
     let dependency_key = match find_matching_dependency_key(table, name) {
         Some(key) => key,
         None => return Some(()),
@@ -817,11 +867,11 @@ fn set_dependency_version(table: &mut Table, version: &str, name: &str) -> Optio
             let item = req.get_mut();
 
             if let Some(item) = item.as_inline_table_mut() {
-                inline_table_add_or_update_value(item, "version", version.into());
+                inline_table_add_or_update_value(opts, item, "version", version.into());
                 return Some(());
             }
             if let Some(item) = item.as_table_mut() {
-                return table_add_or_update_value(item, "version", version.into());
+                return table_add_or_update_value(opts, item, "version", version.into());
             }
 
             None
@@ -831,13 +881,14 @@ fn set_dependency_version(table: &mut Table, version: &str, name: &str) -> Optio
 }
 
 fn set_dependencies_version(
+    opts: &PrepareArgs,
     doc: &mut DocumentMut,
     version: &str,
     typ: DependencyType,
     name: &str,
 ) -> result::Result<(), CargoTomlError> {
     if let Some(table) = get_top_table_mut(doc, typ.key()) {
-        set_dependency_version(table, version, name)
+        set_dependency_version(opts, table, version, name)
             .ok_or_else(|| CargoTomlError::set_version(name, version))?;
     }
 
@@ -853,7 +904,7 @@ fn set_dependencies_version(
                         .as_table_mut()
                         .and_then(|inner| inner[typ.key()].as_table_mut())
                     {
-                        set_dependency_version(target_deps, version, name)
+                        set_dependency_version(opts, target_deps, version, name)
                             .ok_or_else(|| CargoTomlError::set_version(name, version))?;
                     }
                 }
@@ -866,6 +917,7 @@ fn set_dependencies_version(
 }
 
 fn set_lockfile_self_describing_metadata(
+    opts: &PrepareArgs,
     doc: &mut DocumentMut,
     next_release_version: &str,
     package_name: &str,
@@ -891,7 +943,7 @@ fn set_lockfile_self_describing_metadata(
                 let table = tables
                     .get_mut(matching_index)
                     .expect("Expected lockfile to contain reference to self");
-                table_add_or_update_value(table, "version", next_release_version.into());
+                table_add_or_update_value(opts, table, "version", next_release_version.into());
             } else {
                 return Err(Error::CargoLockfileUpdate {
                     reason: "Unable to locate self-referential metadata in lockfile".into(),
@@ -911,6 +963,7 @@ fn set_lockfile_self_describing_metadata(
 }
 
 fn set_workspace_lockfile_package_metadata(
+    opts: &PrepareArgs,
     doc: &mut DocumentMut,
     next_release_version: &str,
     graph: &PackageGraph,
@@ -944,7 +997,7 @@ fn set_workspace_lockfile_package_metadata(
             continue;
         }
 
-        package_entry["version"] = next_release_version.into();
+        table_add_or_update_value(opts, package_entry, "version", next_release_version.into());
     }
 
     Ok(())

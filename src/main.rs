@@ -18,7 +18,8 @@ use log::Level;
 mod logger;
 
 use semantic_release_cargo::{
-    list_packages_with_arguments, prepare, publish, verify_conditions_with_alternate, PublishArgs,
+    list_packages_with_arguments, prepare, publish, verify_conditions_with_alternate, PrepareArgs,
+    PublishArgs,
 };
 
 /// Run semantic-release steps in the context of a cargo based Rust project.
@@ -118,6 +119,10 @@ struct PrepareOpt {
 
     /// The version to set in all crates in the workspace.
     next_version: String,
+
+    /// Only update version specifiers that currently exist
+    #[clap(long)]
+    only_update_existing: bool,
 }
 
 #[derive(Parser)]
@@ -170,6 +175,9 @@ impl Subcommand {
             Prepare(opt) => Ok(prepare(
                 opt.common.manifest_path(),
                 opt.next_version.clone(),
+                &PrepareArgs {
+                    only_update_existing: Some(opt.only_update_existing),
+                },
             )?),
             Publish(opt) => Ok(publish(
                 opt.common.manifest_path(),

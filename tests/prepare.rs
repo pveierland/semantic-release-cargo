@@ -16,13 +16,13 @@ use semver::Version;
 use tempfile::{tempdir, TempDir};
 use toml_edit::{DocumentMut, Table};
 
-use semantic_release_cargo::prepare;
+use semantic_release_cargo::{prepare, PrepareArgs};
 
 #[test]
 fn prepare_basic() {
     let (_tempdir, manifest) = copy_workspace("basic");
 
-    prepare(Some(&manifest), "2.0.0".into()).expect("prepare failed");
+    prepare(Some(&manifest), "2.0.0".into(), &PrepareArgs::default()).expect("prepare failed");
 
     let graph = get_package_graph(manifest);
     let workspace = graph.workspace();
@@ -34,7 +34,7 @@ fn prepare_basic() {
 fn prepare_with_depedencies() {
     let (_tempdir, manifest) = copy_workspace("dependencies");
 
-    prepare(Some(&manifest), "2.0.0".into()).expect("prepare failed");
+    prepare(Some(&manifest), "2.0.0".into(), &PrepareArgs::default()).expect("prepare failed");
 
     let graph = get_package_graph(&manifest);
     for pkg in graph.workspace().iter() {
@@ -53,7 +53,7 @@ fn prepare_with_depedencies() {
 fn prepare_with_dependencies_with_explicit_version() {
     let (_tempdir, manifest) = copy_workspace("dependencies_with_explicit_version");
 
-    prepare(Some(&manifest), "2.0.0".into()).expect("prepare failed");
+    prepare(Some(&manifest), "2.0.0".into(), &PrepareArgs::default()).expect("prepare failed");
 
     let graph = get_package_graph(&manifest);
     for pkg in graph.workspace().iter() {
@@ -73,7 +73,7 @@ fn prepare_with_dependencies_with_explicit_version() {
 fn prepare_with_dependencies_with_aliased_package_names() {
     let (_tempdir, manifest) = copy_workspace("dependencies_with_aliased_pkg");
 
-    prepare(Some(&manifest), "2.0.0".into()).expect("prepare failed");
+    prepare(Some(&manifest), "2.0.0".into(), &PrepareArgs::default()).expect("prepare failed");
 
     let graph = get_package_graph(&manifest);
     for pkg in graph.workspace().iter() {
@@ -96,7 +96,8 @@ fn prepare_with_depedencies_from_alternate_registry() {
         || {
             let (_tempdir, manifest) = copy_workspace("dependencies_alternate_registry");
 
-            prepare(Some(&manifest), "2.0.0".into()).expect("prepare failed");
+            prepare(Some(&manifest), "2.0.0".into(), &PrepareArgs::default())
+                .expect("prepare failed");
 
             let graph = get_package_graph(&manifest);
             for pkg in graph.workspace().iter() {
@@ -117,7 +118,7 @@ fn prepare_with_depedencies_from_alternate_registry() {
 fn prepare_with_target_dependency() {
     let (_tempdir, manifest) = copy_workspace("target_dep");
 
-    prepare(Some(&manifest), "2.0.0".into()).expect("prepare failed");
+    prepare(Some(&manifest), "2.0.0".into(), &PrepareArgs::default()).expect("prepare failed");
 
     let graph = get_package_graph(&manifest);
     for pkg in graph.workspace().iter() {
