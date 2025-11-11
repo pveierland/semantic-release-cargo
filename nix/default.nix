@@ -3,7 +3,7 @@
   system,
   crane,
 }: let
-  craneLib = crane.lib.${system};
+  craneLib = crane.mkLib pkgs;
 
   testDataFilter = path: type: builtins.match ".*/test_data.*" path != null;
   cargoOrTestFiles = path: type:
@@ -15,6 +15,9 @@
       src = ../.;
       filter = cargoOrTestFiles;
     };
+
+    # Test fixtures contain registry aliases that must not configure this build.
+    cargoVendorDir = craneLib.vendorCargoDeps {cargoLock = ../Cargo.lock;};
 
     nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isDarwin [
       pkgs.darwin.apple_sdk.frameworks.Security
